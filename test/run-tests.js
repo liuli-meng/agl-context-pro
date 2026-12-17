@@ -50,8 +50,43 @@ function test(name, fn) {
     assert.strictEqual(lsclient.guessContextLimit('MODEL_PLACEHOLDER_M536'), 1048576);
     assert.strictEqual(lsclient.guessContextLimit('MODEL_PLACEHOLDER_M421'), 1048576);
     assert.strictEqual(lsclient.guessContextLimit('MODEL_PLACEHOLDER_M318'), 256000);
+    // 2026-12-17 实测 2.39.0 官方模型表新增 Claude 5.5：Opus 5.5=M538 / Sonnet 5.5=M539
+    assert.strictEqual(lsclient.guessContextLimit('claude-opus-5-5-disabled'), 160000);
+    assert.strictEqual(lsclient.guessContextLimit('claude-sonnet-5-5-disabled'), 160000);
+    assert.strictEqual(lsclient.guessContextLimit('MODEL_PLACEHOLDER_M538'), 160000);
+    assert.strictEqual(lsclient.guessContextLimit('MODEL_PLACEHOLDER_M539'), 160000);
     // 未知兜底与 panel.js 的 limitOf 对齐（平台默认模型是 Flash 系）
     assert.strictEqual(lsclient.guessContextLimit('unknown-model'), 256000);
+  });
+
+  await test('readHubFiles：2.39+ hub 发现文件（按 mtime 最新优先 + 坏文件跳过）', () => {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agl-hub-'));
+    try {
+      const mk = (httpPort, httpsPort, pid, csrf) => JSON.stringify(
+        { pid, httpsPort, httpPort, lsVersion: '2.39.0', csrfToken: csrf });
+      fs.writeFileSync(path.join(dir, 'hub_60002.json'), mk(60002, 60001, 222, 'csrf-new'));
+      fs.writeFileSync(path.join(dir, 'hub_60003.json'), mk(60003, 60002, 111, 'csrf-old'));
+      fs.writeFileSync(path.join(dir, 'hub_60004.json'), '{"pid":333}');   // 缺 csrfToken → 跳过
+      fs.writeFileSync(path.join(dir, 'hub_broken.json'), '{not json');       // 坏 JSON → 跳过
+      fs.writeFileSync(path.join(dir, 'not-a-hub.json'), '{}');              // 文件名不匹配 → 跳过
+      const now = Date.now() / 1000;
+      fs.utimesSync(path.join(dir, 'hub_60002.json'), now, now);
+      fs.utimesSync(path.join(dir, 'hub_60003.json'), now - 100, now - 100);
+      const list = lsclient.readHubFiles([dir]);
+      assert.strictEqual(list.length, 2);
+      assert.strictEqual(list[0].httpsPort, 60001);   // 最新的 hub_60002（mtime 新）
+      assert.strictEqual(list[0].csrfToken, 'csrf-new');
+      assert.strictEqual(list[0].pid, 222);
+      assert.strictEqual(list[0].lsVersion, '2.39.0');
+      assert.strictEqual(list[1].csrfToken, 'csrf-old');
+      // 目录不存在不抛
+      assert.deepStrictEqual(lsclient.readHubFiles([path.join(dir, 'nope')]), []);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   await test('parseTrajectories 按 lastModifiedTime 降序 + requestedModel 优先', () => {

@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/liuli-meng/agl-context-pro/actions/workflows/ci.yml/badge.svg)](https://github.com/liuli-meng/agl-context-pro/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.3.2-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.3.4-blue.svg)](CHANGELOG.md)
 
 Antigravity IDE 的上下文用量三重监控扩展：状态栏同时显示 **① 预算占用**、**② 当前对话用量** 和 **③ 官方额度**，纯 Node 实现、零 npm 依赖、无编译步骤。
 
@@ -32,8 +32,14 @@ Antigravity IDE 的上下文用量三重监控扩展：状态栏同时显示 **�
 
 ```
 ┌─ 发现链路（与 IDE / 桌面版谁启动无关）──────────────────┐
-│ 1. PowerShell CIM 找到所有 language_server.exe          │
-│    → 命令行参数里提取 --csrf_token                       │
+│ 0. 【2.39+】读 hub 发现文件（最新优先）                  │
+│    ~/.gemini/antigravity/daemon/hub_<httpPort>.json      │
+│    { pid, httpsPort, httpPort, lsVersion, csrfToken }    │
+│    → 直接拿 httpsPort + csrfToken，RPC 探活即用          │
+│    ⚠ 2.39.0 起 LS 以 --subclient_type hub 运行，命令行   │
+│      不再带 --csrf_token，旧发现法会找不到 LS!           │
+│ 1. 旧版（<2.39）兜底：PowerShell CIM 找所有             │
+│    language_server.exe → 命令行参数里提取 --csrf_token   │
 │ 2. netstat -ano 按 PID 反查 LISTENING 端口               │
 │ 3. 对候选端口探活 RPC —— LS 开 HTTPS/HTTP 两个口，      │
 │    只有 HTTPS 口能完成 TLS 握手，天然筛选               │
@@ -51,7 +57,7 @@ Antigravity IDE 的上下文用量三重监控扩展：状态栏同时显示 **�
 └──────────────────────────────────────────────────┘
 ```
 
-模型上限按**逐代口径**分（2026-11-27 按本机 LS 实测重校）：
+模型上限按**逐代口径**分（2026-11-27 / 2026-12-17 2.39.0 按本机 LS 实测重校）：
 
 | 模型 | 分母 | 依据 |
 |---|---|---|
@@ -59,6 +65,7 @@ Antigravity IDE 的上下文用量三重监控扩展：状态栏同时显示 **�
 | Gemini 3.5~3.8 Flash | **256K** | 平台提前截断，实测压缩点 270124 / 278137 / 278569 |
 | Gemini 3.x Pro | **128K** | 同上 |
 | Claude Sonnet / Opus 4.6 | **160K** | 平台限额 |
+| Claude Opus / Sonnet 5.5（M538 / M539） | **160K** | 2.39.0 新入表，当前 tier 下为 disabled；口径沿用 Claude 系，官方开放后按实测再调 |
 | GPT-OSS 120B | **80K** | 平台限额 |
 
 ⚠ 2026-11 之前「所有 Gemini 都是 256K」的结论已被 Gemini 4 推翻：新模型不再提前截断，
@@ -66,8 +73,8 @@ Antigravity IDE 的上下文用量三重监控扩展：状态栏同时显示 **�
 
 模型**显示名**从 `GetUserStatus` 动态拉官方 `label`；**判窗口用的系列**同样优先取官方
 `modelId`（`gemini-4-hydrogen-xhigh` / `claude-sonnet-4-6`），placeholder 编号表只作离线兜底 ——
-官方每次上新模型都会整批重排 `MODEL_PLACEHOLDER_Mxx`（10 月是 M318，11 月 Gemini 4 变成 M525~M528/M536/M670/M421），
-硬编码编号必然追不上。
+官方每次上新模型都会整批重排 `MODEL_PLACEHOLDER_Mxx`（10 月是 M318，11 月 Gemini 4 变成 M525~M528/M536/M670/M421，
+12 月 2.39.0 新增 Claude Opus/Sonnet 5.5 = M538/M539 并裁掉 Argon/3.x 旧条目），硬编码编号必然追不上。
 
 **隐私**：所有请求只发往 `127.0.0.1`，不产生任何外部网络流量，不写任何文件。
 
@@ -108,7 +115,12 @@ Antigravity **桌面版**是纯 Electron 壳（非 VS Code 内核，装不了 VS
 
 视觉层是一套独立的设计 token（`desktop-inject/src/theme.js`），三层结构 `原始色阶 → 语义别名 → 组件 CSS`，对齐 DeepSeek Harness 的 `--dsw-*` 与 ZCode/opencode 的 `--v2-*` 体系：中性色带蓝味、大面积中性 + 彩色只给进度条与状态点、边框 ≤7% 不透明度、数字全部 `tabular-nums`。**自动跟随系统亮/暗主题**。详见 [desktop-inject/README.md](desktop-inject/README.md#视觉规范)。
 
-**认证**：LS 的每个 RPC 都要 CSRF token（缺了返回 `401 missing CSRF token`）。页面把它挂在全局 `window.__APP_CONFIG__.csrfToken`，面板直接读，请求时带 `X-Codeium-Csrf-Token` + `Connect-Protocol-Version: 1`。
+**认证**：LS 的每个 RPC 都要 CSRF token（缺了返回 `401 missing CSRF token`）。请求时带 `X-Codeium-Csrf-Token` + `Connect-Protocol-Version: 1`。
+
+- **< 2.39**：页面把 token 挂在 `window.__APP_CONFIG__.csrfToken`，面板经主世界 DOM 桥读取。
+- **2.39+**：`__APP_CONFIG__.csrfToken` 初始是**空串**（LS 改 hub 模式，token 写进 `hub_<port>.json`），
+  官方页面把它缓存到同源 localStorage `agy_session_csrf_token` —— 面板按
+  DOM 桥 → localStorage → cookie → 全局 的顺序兜底读取（隔离世界与主世界共享 localStorage）。
 
 **用量口径（实测）**：`modelUsage` 挂在**末个 `PLANNER_RESPONSE`** 步上（2.19.1 实测无 CHECKPOINT 步），真实上下文 = `inputTokens + cacheReadTokens`（+ 本轮 `outputTokens`）。`inputTokens` 只是未命中缓存的增量（实测 2.7K），`cacheReadTokens` 才是历史上下文主体（实测 196K）——**两个都要算**。
 

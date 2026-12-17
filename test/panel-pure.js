@@ -138,6 +138,11 @@ test('Claude 系 → 160K（原生 250K，平台只给 160K）', () => {
   assert.strictEqual(P.limitOf('MODEL_PLACEHOLDER_M26'), 160000);
   assert.strictEqual(P.limitOf('MODEL_PLACEHOLDER_M35'), 160000);
   assert.strictEqual(P.limitOf('claude-sonnet-4-6'), 160000);
+  // 2026-12-17 实测 2.39.0 新增：Opus 5.5=M538 / Sonnet 5.5=M539（当前 tier disabled，口径沿用 160K）
+  assert.strictEqual(P.limitOf('MODEL_PLACEHOLDER_M538'), 160000);
+  assert.strictEqual(P.limitOf('MODEL_PLACEHOLDER_M539'), 160000);
+  assert.strictEqual(P.limitOf('claude-opus-5-5-disabled'), 160000);
+  assert.strictEqual(P.limitOf('claude-sonnet-5-5-disabled'), 160000);
 });
 test('GPT-OSS → 80K', () => {
   assert.strictEqual(P.limitOf('gpt-oss-120b'), 80000);

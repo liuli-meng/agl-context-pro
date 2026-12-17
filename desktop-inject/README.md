@@ -71,12 +71,30 @@ node inject.js status
 # 注入（幂等：重复执行不会叠加，以当前 asar 为基准，保留汉化补丁）
 node inject.js install
 
+# 守护：只在缺失时 install（官方更新/重打汉化冲掉面板后自动恢复用）
+node inject.js ensure
+
 # 移除
 node inject.js uninstall
 ```
 
 注入后**只做一件事：完全退出 Antigravity 再重新打开**（点桌面快捷方式即可，不用管代理）。
 preload 在页面加载前执行，所以必须重启才生效。
+
+## 升级后自动恢复（ensure）
+
+官方更新会**整体替换 `app.asar`**，面板必然消失（汉化补丁同理）。
+`node inject.js ensure` 是幂等守护：面板在位则不动文件，缺失才以当前 asar 为基准重注。
+
+挂法（任选，推荐第 1 种）：
+
+- 让汉化哨兵/自动化在**重打汉化之后**顺带跑一次 `ensure`（汉化 install 以官方 `.bak` 为基准
+  重建 asar，会把面板冲掉 —— 所以顺序必须是「先汉化，再 ensure 面板」）
+- 系统计划任务定时跑（例如每 10 分钟）：
+  `schtasks /create /tn "AGL panel ensure" /tr "node \"E:\AGL Context Pro\desktop-inject\inject.js\" ensure" /sc minute /mo 10`
+
+> 实测（2026-12-10，2.39.0）：官方更新 + 汉化哨兵自动重打后，面板没被重注 →
+> 主界面少了悬浮胶囊。根因是重打汉化时 asar 被整体重建，而面板没有对应的自动恢复。
 
 node 用任意 18+ 的 Node 均可（本机用的是 WorkBuddy 自带的 `node.exe`）。
 
@@ -107,6 +125,29 @@ Content-Type: application/json
 
 token 在应用生命周期内不变（每次启动应用重新生成），401 时清空重取。
 
+### ⚠ 2.39.0 起：`__APP_CONFIG__.csrfToken` 初始是空串
+
+实测（2026-12-17，Antigravity 2.39.0）：
+
+- LS 命令行变成 `--subclient_type hub ... --read_host_bridge_token_from_stdin`，
+  **没有 `--csrf_token` 了**；token 写在 `~/.gemini/antigravity/daemon/hub_<httpPort>.json`
+  （`httpsPort` / `csrfToken`），页面 HTML 里 `window.__APP_CONFIG__.csrfToken` 是 `""`。
+- 官方页面自己把 token 缓存到**同源 localStorage**：
+  `localStorage["agy_session_csrf_token"] = "6e1469d0-…"`（与该 hub 文件里的 csrfToken 一致）。
+  隔离世界与主世界共享同一份 localStorage / cookie，preload 直接读得到。
+
+所以面板取 CSRF 的顺序改为：
+
+```
+DOM 桥（主世界写 <html data-agl-csrf>）
+  → localStorage["agy_session_csrf_token"]   ← 2.39+ 主力
+  → document.cookie 的 csrfToken=
+  → 直读全局（非隔离环境）
+  → hook fetch/XHR（主世界抓到 header 也写回 DOM 桥）
+```
+
+主世界桥的轮询窗口从 10 秒放宽到 2 分钟（每 500ms），兜住官方延迟到达的 token。
+
 ### ⚠ 大坑：contextIsolation 下「直读全局」是读不到的
 
 **Antigravity 开了 `contextIsolation`**，preload 跑在 **Electron Isolated Context**，
@@ -125,11 +166,13 @@ CDP 实测（Antigravity 2.19.1，同一时刻对照）：
 
 **解法：用 DOM 搭桥**（DOM 是两个世界唯一的共享面）
 往主世界注入一个 `<script>`，让它读 `__APP_CONFIG__.csrfToken` 并写到
-`<html data-agl-csrf="…">`，隔离世界再从这个属性读回来。三级兜底：
+`<html data-agl-csrf="…">`，隔离世界再从这个属性读回来。兜底顺序（2.39+ 补充了 localStorage）：
 
 1. **DOM 桥**（`installMainWorldBridge()`）—— 主世界注入，主力方案
-2. **直读全局**（`readCsrfFromGlobal()`）—— 万一某版本关掉了隔离
-3. **hook fetch/XHR** —— 老兜底，留着无害
+2. **localStorage**（`readCsrfFromStorage()`）—— `agy_session_csrf_token`，2.39+ 实测有效
+3. **cookie**（`readCsrfFromCookie()`）—— `csrfToken=`
+4. **直读全局**（`readCsrfFromGlobal()`）—— 万一某版本关掉了隔离
+5. **hook fetch/XHR** —— 老兜底，留着无害
 
 桥是异步的（`<script>` 要一拍才执行），所以 `waitCsrfAndRefresh()` 轮询 25 次 × 300ms。
 

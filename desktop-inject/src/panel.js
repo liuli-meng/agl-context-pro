@@ -79,6 +79,9 @@
     MODEL_PLACEHOLDER_M36: 'Gemini 3.1 Pro (Low)',
     MODEL_PLACEHOLDER_M35: 'Claude Sonnet 4.6',
     MODEL_PLACEHOLDER_M26: 'Claude Opus 4.6',
+    // 2026-12-17 实测 2.39.0 新增（当前 Pro 账号 tier 下为 disabled）
+    MODEL_PLACEHOLDER_M538: 'Claude Opus 5.5',
+    MODEL_PLACEHOLDER_M539: 'Claude Sonnet 5.5',
     MODEL_OPENAI_GPT_OSS_120B_MEDIUM: 'GPT-OSS 120B',
   };
 
@@ -114,7 +117,7 @@
     if (ph) {
       var n = ph[1].toUpperCase();
       if (['M421', 'M525', 'M526', 'M527', 'M528', 'M536', 'M670'].indexOf(n) >= 0) return M.GEMINI4;
-      if (n === 'M35' || n === 'M26') return M.CLAUDE;
+      if (n === 'M35' || n === 'M26' || n === 'M538' || n === 'M539') return M.CLAUDE;
       if (n === 'M16' || n === 'M36' || n === 'M18' || n === 'M37') return M.PRO;
       return M.FLASH;
     }
@@ -151,10 +154,20 @@
    * 解法：**往主世界注入一个 <script>，让它把 token 写回 DOM**（DOM 是两个世界共享的）。
    *   主世界 script 读 __APP_CONFIG__.csrfToken → 写到 <html data-agl-csrf> → 隔离世界读取。
    *   三级兜底：① 主世界 script 桥 ② 直读全局（万一没开隔离）③ hook fetch/XHR。
+   *
+   * ⚠⚠ 2026-12-17 实测 Antigravity 2.39.0：`window.__APP_CONFIG__.csrfToken` 初始是**空串**！
+   *     （HTML 里 {"csrfToken":""}，LS 也不再给 --csrf_token 命令行参数，改为 hub 模式。）
+   *     但 token 仍在页面里 —— 官方把它存到同源 localStorage：
+   *       localStorage["agy_session_csrf_token"] = "6e1469d0-..."  （与 hub_<port>.json 一致）
+   *     隔离世界与主世界**共享同一份 localStorage / cookie**（同源同 renderer），
+   *     所以直接读 localStorage / cookie 即可，不用等主世界桥。
+   *     另：官方页面自己会用 fetch(location.href) 刷新 token 并写回 __APP_CONFIG__，
+   *     主世界桥的轮询窗口也从 10s 放宽到 2min 兜住这种延迟到达。
    */
   var CSRF = '';
   var CSRF_ATTR = 'data-agl-csrf';
   var CSRF_BRIDGE_ID = 'agl-csrf-bridge';
+  var CSRF_LS_KEY = 'agy_session_csrf_token';
 
   /** 兜底 1：读共享 DOM 上的桥接属性 */
   function readCsrfFromDom() {
@@ -166,6 +179,27 @@
         var t = el.getAttribute('data-token') || el.textContent;
         if (t) return String(t).trim();
       }
+    } catch (e) { /* ignore */ }
+    return '';
+  }
+
+  /**
+   * 兜底 1.2：localStorage 的官方缓存（2026-12-17 实测 2.39.0 有效）。
+   * 同源 localStorage 在隔离世界与主世界间共享，preload 直接读得到。
+   */
+  function readCsrfFromStorage() {
+    try {
+      var v = window.localStorage.getItem(CSRF_LS_KEY);
+      if (v) return String(v).trim();
+    } catch (e) { /* ignore */ }
+    return '';
+  }
+
+  /** 兜底 1.3：cookie csrfToken=...（官方 uDe 用的来源，2.39.0 兜底） */
+  function readCsrfFromCookie() {
+    try {
+      var m = String(document.cookie || '').match(/(?:^|;\s*)csrfToken=([^;]+)/);
+      if (m) return decodeURIComponent(m[1]);
     } catch (e) { /* ignore */ }
     return '';
   }
@@ -184,6 +218,8 @@
         + '  try{var c=window.__APP_CONFIG__;'
         + '    if(c){if(typeof c==="string"){try{c=JSON.parse(c)}catch(e){}}'
         + '      var t=c.csrfToken||c.csrf_token||c.CSRF_TOKEN;if(t)return String(t);}}catch(e){}'
+        + '  try{var l=window.localStorage.getItem("agy_session_csrf_token");if(l)return String(l);}catch(e){}'
+        + '  try{var m=document.cookie.match(/(?:^|;\\s*)csrfToken=([^;]+)/);if(m)return decodeURIComponent(m[1]);}catch(e){}'
         + '  var sp=["__NEXT_DATA__","__INITIAL_STATE__","__APP__","__CONFIG__"];'
         + '  for(var i=0;i<sp.length;i++){try{var o=window[sp[i]];if(!o)continue;'
         + '    if(o.csrfToken)return String(o.csrfToken);'
@@ -213,7 +249,7 @@
         + 'var t0=grab();if(t0)put(t0);'
         + 'try{hook();}catch(e){}'
         + 'var n=0;var iv=setInterval(function(){n++;var t=grab();if(t)put(t);'
-        + '  if(t||n>40)clearInterval(iv);},250);'
+        + '  if(t||n>240)clearInterval(iv);},500);'
         + '})();';
 
       var s = document.createElement('script');
@@ -251,9 +287,10 @@
     return '';
   }
 
-  /** 统一取 token：DOM 桥 → 全局 → hook */
+  /** 统一取 token：DOM 桥 → localStorage（2.39+）→ cookie → 全局 → hook */
   function readCsrf() {
-    return readCsrfFromDom() || readCsrfFromGlobal();
+    return readCsrfFromDom() || readCsrfFromStorage() || readCsrfFromCookie()
+      || readCsrfFromGlobal();
   }
 
   function sniffCsrf() {

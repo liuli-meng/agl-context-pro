@@ -2,7 +2,10 @@
  * Antigravity 上下文预算 - 纯 Node 实现的 LS 客户端（扩展核心模块）
  *
  * 发现链路（全部本地、只读）：
- *   1. PowerShell CIM 找到所有 language_server.exe 进程 -> 命令行里的 --csrf_token
+ *   0. 【2.39+】hub 发现文件：~/.gemini/antigravity/daemon/hub_<httpPort>.json
+ *      （pid / httpsPort / httpPort / lsVersion / csrfToken）。
+ *      2.39.0 起 LS 以 hub 模式运行，命令行不再带 --csrf_token，只能从这里拿 CSRF。
+ *   1. 旧版（<2.39）：PowerShell CIM 找到 language_server.exe 进程 -> 命令行里的 --csrf_token
  *   2. netstat 按 PID 反查监听端口（IDE / 桌面版谁起的 LS 都能找到）
  *   3. 对候选 (端口, CSRF) 探活 HTTPS RPC，首个 200 即命中
  *
@@ -145,8 +148,67 @@ async function listeningPorts(pid) {
 
 let session = null; // {port, csrf, pid, appDataDir}
 
+/**
+ * 【Antigravity 2.39.0 起】hub 发现文件。
+ *
+ * 实测（2026-12-17，2.39.0）：language_server.exe 命令行变成
+ *   --standalone --subclient_type hub ... --host_bridge_url=http://127.0.0.1:<port>
+ *   --read_host_bridge_token_from_stdin
+ * 不再有 --csrf_token！LS 启动时把会话写进
+ *   %USERPROFILE%\.gemini\antigravity\daemon\hub_<httpPort>.json
+ *   { "pid": 28976, "httpsPort": 60141, "httpPort": 60142,
+ *     "lsVersion": "2.39.0", "csrfToken": "6e1469d0-..." }
+ * 官方界面与扩展都改从这份文件找 LS。旧文件（进程已退）会残留，靠探活甄别。
+ */
+const HUB_DIRS = [
+  path.join(os.homedir(), '.gemini', 'antigravity', 'daemon'),
+  path.join(os.homedir(), '.gemini', 'antigravity-ide', 'daemon'),
+];
+
+/** 读 hub_*.json：按 mtime 降序返回合法条目（纯 IO，坏文件跳过） */
+function readHubFiles(dirs) {
+  const list = [];
+  for (const dir of dirs || HUB_DIRS) {
+    let names;
+    try { names = fs.readdirSync(dir); } catch (e) { continue; }
+    for (const name of names) {
+      if (!/^hub_.+\.json$/.test(name)) continue;
+      try {
+        const p = path.join(dir, name);
+        const st = fs.statSync(p);
+        const info = JSON.parse(fs.readFileSync(p, 'utf8'));
+        if (!info || !Number(info.httpsPort) || !info.csrfToken) continue;
+        list.push({
+          pid: Number(info.pid) || 0,
+          httpsPort: Number(info.httpsPort),
+          httpPort: Number(info.httpPort) || 0,
+          lsVersion: String(info.lsVersion || ''),
+          csrfToken: String(info.csrfToken),
+          mtime: st.mtimeMs,
+        });
+      } catch (e) { /* 坏文件 / 正被写 */ }
+    }
+  }
+  list.sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
+  return list;
+}
+
 /** 探活所有候选，返回首个可用的会话；全失败返回 null */
 async function discover() {
+  // 0) 2.39+：hub 发现文件（最新优先；残留旧文件靠 RPC 探活排除）
+  for (const h of readHubFiles()) {
+    try {
+      await rpc(h.httpsPort, h.csrfToken, 'GetTokenBase', {}, 2500);
+      session = {
+        port: h.httpsPort,
+        csrf: h.csrfToken,
+        pid: h.pid,
+        appDataDir: 'hub' + (h.lsVersion ? ' (v' + h.lsVersion + ')' : ''),
+      };
+      return session;
+    } catch (e) { /* 端口没开 / 不是 LS / CSRF 过期，继续试下一个 */ }
+  }
+  // 1) 旧版（<2.39）：命令行 --csrf_token + netstat 反查端口
   const procs = await listLsProcesses();
   for (const proc of procs) {
     const ports = await listeningPorts(proc.pid);
@@ -252,6 +314,9 @@ const PLACEHOLDER_LIMITS = {
   M16: 128000, M36: 128000, M18: 128000, M37: 128000,
   // Claude（平台 160K）
   M35: 160000, M26: 160000,
+  // Claude 5.5（2026-12-17 实测 2.39.0 模型表：Opus 5.5=M538 / Sonnet 5.5=M539，
+  // 当前 Pro 账号下为 disabled；沿用 Claude 160K 口径，官方开放后按实测再调）
+  M538: 160000, M539: 160000,
 };
 
 /**
@@ -550,6 +615,7 @@ function statusDot(percent) {
 module.exports = {
   getContext, getConversation, getUserStatus, discover, rpc,
   parseTrajectories, parseConversationSteps, tailSteps, guessContextLimit,
+  readHubFiles,
   fmtNum, statusDot, SERVICE,
 };
 

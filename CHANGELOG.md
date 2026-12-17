@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.3.4 — 2026-12-17
+
+### 修复
+
+- **Antigravity 2.39.0 兼容：旧发现链找不到 language_server。**
+  2.39.0 起 LS 以 hub 模式启动（`--subclient_type hub`），**命令行不再有 `--csrf_token`**，
+  改为把会话信息写进 `~/.gemini/antigravity/daemon/hub_<httpPort>.json`
+  （`{ pid, httpsPort, httpPort, lsVersion, csrfToken }`）。旧 discovery（PowerShell CIM
+  抓进程命令行取 `--csrf_token`）在 2.39.0 上返回空 → 扩展/状态栏永远「未发现 language_server」。
+  现在 `discover()` 先读 hub 文件（按 mtime 最新优先 + RPC 探活排除残留文件），
+  旧 CIM 链保留作 <2.39 兜底。实测 2.39.0 上 `node lsclient.js` 恢复正常。
+
+- **桌面面板在 2.39.0 上拿不到 CSRF → 全部 RPC 401。**
+  2.39.0 页面 `window.__APP_CONFIG__.csrfToken` 初始是空串（HTML 里就是 `""`），
+  主世界 DOM 桥读到空；同时页面 HTML 的 `csrfToken` 外部请求也是空。
+  实际 token 在官方页面的同源 localStorage：`agy_session_csrf_token`（实测与 hub 文件里的
+  `csrfToken` 一致，隔离世界与主世界共享）。面板新增 `readCsrfFromStorage()` /
+  `readCsrfFromCookie()` 兜底，顺序：DOM 桥 → localStorage → cookie → 全局 → hook；
+  主世界桥轮询从 10s 放宽到 2min（500ms × 240），兜住官方延迟写入的 token。
+
+- **升级后面板自动恢复：`node inject.js ensure`。**
+  官方更新会整体替换 `app.asar`；汉化补丁重打（以官方 `.bak` 为基准重建）同样会冲掉面板。
+  2026-12-10 升级 2.39.0 后汉化哨兵自动恢复了汉化，但面板没人重注 → 悬浮面板消失。
+  `ensure` 幂等：面板在位不动，缺失才以当前 asar 为基准 install（保留汉化）。
+
+- 模型表补 2.39.0 新条目：**Claude Opus 5.5 (M538) / Claude Sonnet 5.5 (M539)**，
+  当前 Pro 账号下为 `disabled`；窗口口径沿用 Claude 160K，官方开放后按实测再调。
+
+### 测试
+
+- 新增 `readHubFiles` 单测（mtime 排序 / 缺字段和坏 JSON 跳过 / 目录不存在不抛）
+- 新增 M538 / M539 / `claude-*-5-5-disabled` 窗口断言（lsclient.js 与 panel.js 两边）
+
+### 说明
+
+2.39.0 的 `GetUserStatus` / `GetTokenBase` / `GetAllCascadeTrajectories` /
+`GetCascadeTrajectorySteps` 协议与字段位置（`modelUsage` 仍在 `step.metadata`）经实测无变化。
+
 ## 0.3.3 — 2026-11-27
 
 ### 修复

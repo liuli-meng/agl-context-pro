@@ -9,6 +9,12 @@
  *   node inject.js install [--path <app.asar>]
  *   node inject.js uninstall [--path <app.asar>]
  *   node inject.js status [--path <app.asar>]
+ *   node inject.js ensure [--path <app.asar>]   ← 幂等守护：只在缺失时 install
+ *
+ * ⚠ 官方更新会整体替换 app.asar → 面板必然消失，需要自动恢复时定时跑 ensure
+ *   （例如挂到系统计划任务/自动化：应用更新后第一次检测到缺失就重注）。
+ *   注意汉化补丁（Antigravity-CN）重打时以官方 .bak 为基准重建 asar，也会冲掉面板，
+ *   所以汉化守护重打后应紧接着跑一次 ensure。
  */
 'use strict';
 
@@ -196,6 +202,19 @@ if (cmd === 'install') {
   install(customPath);
 } else if (cmd === 'uninstall') {
   uninstall(customPath);
+} else if (cmd === 'ensure') {
+  // 幂等守护：面板已在位则不动文件；缺失才 install（保留汉化补丁）
+  const st = status(customPath);
+  if (!st.found) {
+    console.error('❌ 未找到 app.asar，请用 --path 指定');
+    process.exit(1);
+  }
+  if (st.panel) {
+    console.log('✅ 面板已在位，无需重注: ' + st.asar);
+  } else {
+    console.log('⚠ 面板缺失（多半是官方更新/重打汉化覆盖了 asar），重注中...');
+    install(customPath);
+  }
 } else {
   const st = status(customPath);
   if (!st.found) {
